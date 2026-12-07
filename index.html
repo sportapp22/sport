@@ -971,7 +971,9 @@ const FBX3 = {
       {id:'c_squat_smith',   nom:'Squat Smith machine',      alias:[], s:3, repos:'1,5 min', startKg:25,   obj:'3×10 stable → +5 kg (redescendre à 8)',       tip:'Charge légèrement sous celle du mardi. Reste tant que les 3 séries n\'atteignent pas 10 reps. Deux séances de suite → +5 kg, tu redescends à 8 reps.'},
       {id:'c_dev_incline',   nom:'Développé incliné haltères', alias:[], s:3, repos:'1,5 min', startKg:11, obj:'3×10 stable → +2 kg/haltère (redescendre à 8)', tip:'Reste tant que les 3 séries n\'atteignent pas 10 reps. Deux séances de suite → +2 kg par haltère, tu redescends à 8 reps.'},
       {id:'c_rowing_poulie', nom:'Rowing poulie basse assis', alias:[], s:3, repos:'1,5 min', startKg:22.5, obj:'3×10 stable → +2,5-5 kg (redescendre à 8)',   tip:'Contraction en fin de mouvement. Reste tant que les 3 séries n\'atteignent pas 10 reps. Deux séances de suite → +2,5 à 5 kg, tu redescends à 8 reps.'},
-      {id:'c_militaire_opt', nom:'Développé militaire ou élévations frontales', alias:['optionnel'], s:2, repos:'1 min', startKg:9, obj:'Pas de suivi prioritaire',   tip:'Exercice secondaire du jour : pas de suivi de progression prioritaire, c\'est celui qu\'on coupe en premier si le temps presse. Dernier exercice — pas d\'isolation biceps/triceps/mollets ce jour-là, format court.'}
+      {id:'c_militaire_opt', nom:'Développé militaire ou élévations frontales', alias:['optionnel'], s:2, repos:'1 min', startKg:9, obj:'Pas de suivi prioritaire',   tip:'Exercice secondaire du jour : pas de suivi de progression prioritaire, c\'est celui qu\'on coupe en premier si le temps presse.'},
+      {id:'c_curl_opt',      nom:'Curl biceps haltères',       alias:['optionnel'], s:2, repos:'1 min', startKg:9,    obj:'2×12, si le temps le permet', tip:'Optionnel : à faire seulement s\'il reste du temps. Possible en superset avec le triceps.'},
+      {id:'c_triceps_opt',   nom:'Extension triceps poulie haute', alias:['optionnel'], s:2, repos:'1 min', startKg:13.5, obj:'2×12, si le temps le permet', tip:'Optionnel : à faire seulement s\'il reste du temps. Possible en superset avec le biceps.'}
     ],
     warmup:{
       general:{title:'Cardio léger', sub:'3 min', items:[{n:'Vélo ou rameur',d:'3 min, allure modérée'}]},
@@ -1486,7 +1488,7 @@ function renderSession(){
   phase=0; card=0; rating=0;
   document.querySelectorAll('.star').forEach(s=>s.classList.remove('active'));
   buildTabBar();
-  goPhase(0);
+  if(!restoreDraft()) goPhase(0);
 }
 
 function buildTabBar(){
@@ -1499,7 +1501,7 @@ function switchTab(t){
   tab=t;
   buildTabBar();
   phase=0; card=0;
-  goPhase(0);
+  if(!restoreDraft()) goPhase(0);
 }
 
 function goPhase(p){
@@ -1515,6 +1517,7 @@ function goPhase(p){
   if(p===0) buildWarmup();
   if(p===1) buildCards();
   if(p===2) buildSave();
+  draftMeta();
   window.scrollTo(0,0);
 }
 
@@ -1608,6 +1611,7 @@ function buildCards(){
   const exos=P[tab].exos;
   const col=P[tab].color;
   const track=document.getElementById('cardsTrack');
+  track.dataset.tab = tab;
 
   if(!exos.length){
     track.innerHTML = `<div class="exercise-card-wrap"><div class="exercise-card"><div class="empty"><p>Ce programme n'a pas encore d'exercices détaillés.<br>Reviens bientôt.</p></div></div></div>`;
@@ -1655,6 +1659,7 @@ function buildCards(){
 
   // dots
   document.getElementById('dots').innerHTML=exos.map((_,i)=>`<div class="card-dot" id="dot${i}" onclick="goCard(${i})"></div>`).join('');
+  applyDraftInputs();
   updateCards();
   initSwipe();
 }
@@ -1669,6 +1674,7 @@ function autofillExo(exoId, cardIndex){
     if(pInput) pInput.value=s.poids||'';
     if(rInput) rInput.value=s.reps||'';
   });
+  saveDraft();
   showToast('Données reprises ✓');
 }
 
@@ -1699,6 +1705,7 @@ function updateCards(){
     next.onclick=nextCard;
   }
   next.className='btn-card-nav next '+tc;
+  draftMeta();
 }
 
 function nextCard(){ if(card<P[tab].exos.length-1){card++;updateCards();} }
@@ -1761,6 +1768,7 @@ function buildSave(){
 function setRating(v){
   rating=v;
   document.querySelectorAll('.star').forEach(s=>s.classList.toggle('active',parseInt(s.dataset.v)<=v));
+  draftMeta();
 }
 
 function saveSession(){
@@ -1791,6 +1799,8 @@ function saveSession(){
     exercices:exercicesData
   });
   saveDB();
+  clearDraft(tab);
+  document.getElementById('cardsTrack').dataset.tab = '';
   showToast('Séance sauvegardée ✓');
   document.getElementById('sessionDuration').value='';
   document.getElementById('sessionComment').value='';
@@ -1798,6 +1808,116 @@ function saveSession(){
   goPhase(0);
   renderDash();
 }
+
+// ================================================================
+// BROUILLON DE SÉANCE (sauvegarde auto, clé séparée de la base)
+// ================================================================
+const DRAFT_KEY = 'wdb_draft';
+const DRAFT_MAX_H = 36; // au-delà, le brouillon est jeté
+let draftRestoring = false;
+
+function readDrafts(){
+  let d = null;
+  try { d = JSON.parse(localStorage.getItem(DRAFT_KEY)); } catch(e) { d = null; }
+  if(!d || typeof d!=='object' || d.programme_id!==db.programme_actif || !d.tabs) return {programme_id:db.programme_actif, tabs:{}};
+  const lim = Date.now() - DRAFT_MAX_H*3600*1000;
+  Object.keys(d.tabs).forEach(k=>{ if(!P[k] || !(d.tabs[k].ts>lim)) delete d.tabs[k]; });
+  return d;
+}
+function writeDrafts(d){
+  try {
+    if(!Object.keys(d.tabs).length) localStorage.removeItem(DRAFT_KEY);
+    else localStorage.setItem(DRAFT_KEY, JSON.stringify(d));
+  } catch(e) {}
+}
+function draftHasData(t){
+  if(!t) return false;
+  return Object.values(t.inputs||{}).some(v=>v!=='') || !!t.duree || !!t.commentaire || !!t.rating
+    || Object.keys(t.notes||{}).length>0;
+}
+
+// Lit l'écran et enregistre le brouillon de la séance affichée
+function saveDraft(){
+  if(draftRestoring || !P[tab] || !P[tab].exos.length) return;
+  const d = readDrafts();
+  const prev = d.tabs[tab] || {};
+  const t = {ts:Date.now(), phase, card, rating, inputs:Object.assign({}, prev.inputs), notes:Object.assign({}, prev.notes)};
+  // Ne lire les cartes que si elles appartiennent à la séance affichée
+  if(document.getElementById('cardsTrack').dataset.tab === tab) document.querySelectorAll('#cardsTrack .set-input').forEach(i=>{
+    t.inputs[i.dataset.exo+'|'+i.dataset.set+'|'+i.dataset.field] = i.value;
+  });
+  if(document.getElementById('cardsTrack').dataset.tab === tab) document.querySelectorAll('#cardsTrack textarea.ex-note').forEach(n=>{
+    if(n.value !== n.defaultValue) t.notes[n.dataset.exo] = n.value; else delete t.notes[n.dataset.exo];
+  });
+  const du = document.getElementById('sessionDuration'), co = document.getElementById('sessionComment');
+  t.duree = du ? du.value : ''; t.commentaire = co ? co.value : '';
+  if(draftHasData(t)) d.tabs[tab] = t; else delete d.tabs[tab];
+  writeDrafts(d);
+}
+// Met à jour phase / carte / note sans relire les champs (seulement si un brouillon existe)
+function draftMeta(){
+  if(draftRestoring || !P[tab]) return;
+  const d = readDrafts();
+  const t = d.tabs[tab];
+  if(!t) return;
+  t.phase = phase; t.card = card; t.rating = rating; t.ts = Date.now();
+  writeDrafts(d);
+}
+function clearDraft(t){
+  const d = readDrafts();
+  delete d.tabs[t];
+  writeDrafts(d);
+}
+// Réinjecte les saisies du brouillon dans les cartes qui viennent d'être construites
+function applyDraftInputs(){
+  const t = readDrafts().tabs[tab];
+  if(!t) return;
+  Object.entries(t.inputs||{}).forEach(([k,v])=>{
+    const [exo,set,field] = k.split('|');
+    const el = document.querySelector(`#cardsTrack [data-exo="${exo}"][data-set="${set}"][data-field="${field}"]`);
+    if(el) el.value = v;
+  });
+  Object.entries(t.notes||{}).forEach(([exo,v])=>{
+    const el = document.querySelector(`#cardsTrack textarea[data-exo="${exo}"]`);
+    if(el) el.value = v;
+  });
+}
+// Rouvre la séance là où elle en était. Renvoie true si un brouillon a été repris.
+function restoreDraft(){
+  const t = readDrafts().tabs[tab];
+  if(!draftHasData(t)) return false;
+  draftRestoring = true;
+  try {
+    card = Math.min(Math.max(0, t.card||0), P[tab].exos.length-1);
+    goPhase(1); // construit les cartes + réinjecte les saisies
+    card = Math.min(Math.max(0, t.card||0), P[tab].exos.length-1);
+    updateCards();
+    document.getElementById('sessionDuration').value = t.duree || '';
+    document.getElementById('sessionComment').value = t.commentaire || '';
+    setRating(t.rating || 0);
+    if(t.phase===2) goPhase(2);
+  } finally { draftRestoring = false; }
+  showToast('Séance en cours reprise ✓');
+  return true;
+}
+function pendingDraftTab(){
+  const d = readDrafts();
+  const ks = Object.keys(d.tabs).filter(k=>draftHasData(d.tabs[k]));
+  if(!ks.length) return null;
+  return ks.sort((a,b)=>d.tabs[b].ts-d.tabs[a].ts)[0];
+}
+
+// Chaque frappe dans l'onglet séance est enregistrée
+document.getElementById('page-session').addEventListener('input', e=>{
+  if(e.target.matches('.set-input, .ex-note, #sessionDuration, #sessionComment')) saveDraft();
+});
+// Filet de sécurité quand iOS met l'appli en arrière-plan
+document.addEventListener('visibilitychange', ()=>{
+  if(document.visibilityState==='hidden' && document.getElementById('page-session').classList.contains('active')) saveDraft();
+});
+window.addEventListener('pagehide', ()=>{
+  if(document.getElementById('page-session').classList.contains('active')) saveDraft();
+});
 
 // ================================================================
 // TIMER
@@ -2074,7 +2194,7 @@ function confirmReset(){
   document.getElementById('modalTitle').textContent='Réinitialiser ?';
   document.getElementById('modalBody').textContent='Toutes tes séances et métriques seront supprimées. Irréversible.';
   document.getElementById('modalConfirm').textContent='Tout supprimer';
-  document.getElementById('modalConfirm').onclick=()=>{localStorage.removeItem('wdb');db=newDB();P=PPL;saveDB();renderDash();closeModal();showToast('Données effacées');};
+  document.getElementById('modalConfirm').onclick=()=>{localStorage.removeItem('wdb');localStorage.removeItem(DRAFT_KEY);db=newDB();P=PPL;saveDB();renderDash();closeModal();showToast('Données effacées');};
   document.getElementById('modalOverlay').classList.add('open');
 }
 function closeModal(){document.getElementById('modalOverlay').classList.remove('open');}
@@ -2573,6 +2693,12 @@ function showToast(msg){const t=document.getElementById('toast');t.textContent=m
 
 // INIT
 renderDash();
+(function(){
+  const t = pendingDraftTab();
+  if(!t) return;
+  tab = t;
+  showPage('session', document.querySelectorAll('nav button')[1]);
+})();
 </script>
 </body>
 </html>
